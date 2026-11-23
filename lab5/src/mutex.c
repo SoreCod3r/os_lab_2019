@@ -1,92 +1,48 @@
-/********************************************************
- * An example source module to accompany...
- *
- * "Using POSIX Threads: Programming with Pthreads"
- *     by Brad nichols, Dick Buttlar, Jackie Farrell
- *     O'Reilly & Associates, Inc.
- *  Modified by A.Kostin
- ********************************************************
- * mutex.c
- *
- * Simple multi-threaded example with a mutex lock.
- */
-#include <errno.h>
+/* Build with -DUSE_MUTEX to protect the shared read-modify-write. */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-void do_one_thing(int *);
-void do_another_thing(int *);
-void do_wrap_up(int);
-int common = 0; /* A shared variable for two threads */
-int r1 = 0, r2 = 0, r3 = 0;
-pthread_mutex_t mut = PTHREAD_MUTEX_INITIALIZER;
-
-int main() {
-  pthread_t thread1, thread2;
-
-  if (pthread_create(&thread1, NULL, (void *)do_one_thing,
-			  (void *)&common) != 0) {
-    perror("pthread_create");
-    exit(1);
-  }
-
-  if (pthread_create(&thread2, NULL, (void *)do_another_thing,
-                     (void *)&common) != 0) {
-    perror("pthread_create");
-    exit(1);
-  }
-
-  if (pthread_join(thread1, NULL) != 0) {
-    perror("pthread_join");
-    exit(1);
-  }
-
-  if (pthread_join(thread2, NULL) != 0) {
-    perror("pthread_join");
-    exit(1);
-  }
-
-  do_wrap_up(common);
-
-  return 0;
+static int common;
+#ifdef USE_MUTEX
+static pthread_mutex_t mut = PTHREAD_MUTEX_INITIALIZER;
+#endif
+static void check(int error, const char *operation) {
+    if (error) {
+        fprintf(stderr, "%s: %s\n", operation, strerror(error));
+        exit(EXIT_FAILURE);
+    }
 }
-
-void do_one_thing(int *pnum_times) {
-  int i, j, x;
-  unsigned long k;
-  int work;
-  for (i = 0; i < 50; i++) {
-    // pthread_mutex_lock(&mut);
-    printf("doing one thing\n");
-    work = *pnum_times;
-    printf("counter = %d\n", work);
-    work++; /* increment, but not write */
-    for (k = 0; k < 500000; k++)
-      ;                 /* long cycle */
-    *pnum_times = work; /* write back */
-	// pthread_mutex_unlock(&mut);
-  }
+static void *increment(void *argument) {
+    const char *name = argument;
+    for (int i = 0; i < 50; ++i) {
+#ifdef USE_MUTEX
+        check(pthread_mutex_lock(&mut), "pthread_mutex_lock");
+#endif
+        printf("doing %s thing\n", name);
+        int work = common;
+        printf("counter = %d\n", work);
+        ++work;
+        /* volatile preserves the delay even in an optimized build.
+           It does not synchronize accesses to common. */
+        for (volatile unsigned long k = 0; k < 500000; ++k) {}
+        common = work;
+#ifdef USE_MUTEX
+        check(pthread_mutex_unlock(&mut), "pthread_mutex_unlock");
+#endif
+    }
+    return NULL;
 }
-
-void do_another_thing(int *pnum_times) {
-  int i, j, x;
-  unsigned long k;
-  int work;
-  for (i = 0; i < 50; i++) {
-    // pthread_mutex_lock(&mut);
-    printf("doing another thing\n");
-    work = *pnum_times;
-    printf("counter = %d\n", work);
-    work++; /* increment, but not write */
-    for (k = 0; k < 500000; k++)
-      ;                 /* long cycle */
-    *pnum_times = work; /* write back */
-    // pthread_mutex_unlock(&mut);
-  }
-}
-
-void do_wrap_up(int counter) {
-  int total;
-  printf("All done, counter = %d\n", counter);
+int main(void) {
+    pthread_t first, second;
+    check(pthread_create(&first, NULL, increment, "one"), "pthread_create");
+    check(pthread_create(&second, NULL, increment, "another"), "pthread_create");
+    check(pthread_join(first, NULL), "pthread_join");
+    check(pthread_join(second, NULL), "pthread_join");
+    printf("All done, counter = %d\n", common);
+#ifdef USE_MUTEX
+    check(pthread_mutex_destroy(&mut), "pthread_mutex_destroy");
+#endif
+    return 0;
 }
